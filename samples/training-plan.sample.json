@@ -1,0 +1,52 @@
+{
+  "plan_name": "Half Marathon Base Build",
+  "weeks": [
+    {
+      "week_number": 1,
+      "days": [
+        {
+          "date": "2026-07-06",
+          "workout_type": "run",
+          "description": "Easy aerobic run, conversational pace.",
+          "target_metrics": { "distance_km": 6, "duration_min": 35, "intensity": "easy" }
+        },
+        {
+          "date": "2026-07-07",
+          "workout_type": "lift",
+          "description": "Lower body strength: squats, deadlifts, lunges.",
+          "target_metrics": { "duration_min": 45, "intensity": "moderate" }
+        },
+        {
+          "date": "2026-07-08",
+          "workout_type": "rest",
+          "description": "Full rest day.",
+          "target_metrics": {}
+        },
+        {
+          "date": "2026-07-09",
+          "workout_type": "run",
+          "description": "Tempo run: 2km warmup, 4km at threshold, 2km cooldown.",
+          "target_metrics": { "distance_km": 8, "duration_min": 45, "intensity": "hard" }
+        },
+        {
+          "date": "2026-07-10",
+          "workout_type": "run",
+          "description": "Easy recovery run.",
+          "target_metrics": { "distance_km": 5, "duration_min": 30, "intensity": "easy" }
+        },
+        {
+          "date": "2026-07-11",
+          "workout_type": "cross-train",
+          "description": "Bike or swim, low impact.",
+          "target_metrics": { "duration_min": 40, "intensity": "moderate" }
+        },
+        {
+          "date": "2026-07-12",
+          "workout_type": "run",
+          "description": "Long run at easy pace.",
+          "target_metrics": { "distance_km": 14, "duration_min": 85, "intensity": "moderate" }
+        }
+      ]
+    }
+  ]
+}

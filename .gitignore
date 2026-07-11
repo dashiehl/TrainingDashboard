@@ -1,0 +1,10 @@
+venv/
+__pycache__/
+*.pyc
+
+# Local app config/secrets and plan data should never live inside the repo,
+# but ignore them defensively in case they ever end up here by accident.
+config.json
+.training-dashboard/
+*.env
+training-plan.json

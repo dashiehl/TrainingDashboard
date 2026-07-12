@@ -5,20 +5,21 @@ as the `api-key` header (see https://api.hevyapp.com/docs/). If no key is
 configured this client is simply inert -- callers should check
 is_configured() and treat lift days as "planned only" rather than erroring.
 
-This client is synchronous and framework-agnostic on purpose -- the Flet UI
-layer calls validate_key()/sync_*() via page.run_thread() (Flet's documented
-thread-safe way to run background work), rather than this module spawning
-its own threads.
+Async methods spawn a daemon thread and report results via Qt signals -- Qt
+automatically queues signal delivery to the receiver's (GUI) thread even when
+emitted from a background thread, so callers can connect directly without any
+manual thread marshaling.
 """
 import logging
+import threading
 import time
 from datetime import datetime
 from typing import Optional
 
 import requests
+from PySide6.QtCore import QObject, Signal
 
 from app import activity_store, credentials
-from app.events import Signal
 
 logger = logging.getLogger(__name__)
 
@@ -29,13 +30,15 @@ INITIAL_BACKOFF_SEC = 2
 MAX_BACKOFF_SEC = 120
 
 
-class HevyClient:
-    def __init__(self):
-        self.auth_succeeded = Signal()
-        self.auth_failed = Signal()
-        self.sync_progress = Signal()
-        self.sync_completed = Signal()
-        self.sync_failed = Signal()
+class HevyClient(QObject):
+    auth_succeeded = Signal()
+    auth_failed = Signal(str)
+    sync_progress = Signal(int)
+    sync_completed = Signal(int)
+    sync_failed = Signal(str)
+
+    def __init__(self, parent: Optional[QObject] = None):
+        super().__init__(parent)
 
     def is_configured(self) -> bool:
         return credentials.load_hevy_api_key() is not None
@@ -58,14 +61,17 @@ class HevyClient:
             return resp.json()
         raise requests.RequestException(f"Rate limited after {MAX_RETRIES_PER_PAGE} retries")
 
-    def validate_key(self) -> None:
-        try:
-            self._get("/workouts/count")
-        except requests.RequestException as exc:
-            logger.exception("Hevy key validation failed")
-            self.auth_failed.emit(str(exc))
-        else:
-            self.auth_succeeded.emit()
+    def validate_key_async(self) -> None:
+        def worker():
+            try:
+                self._get("/workouts/count")
+            except requests.RequestException as exc:
+                logger.exception("Hevy key validation failed")
+                self.auth_failed.emit(str(exc))
+            else:
+                self.auth_succeeded.emit()
+
+        threading.Thread(target=worker, daemon=True).start()
 
     @staticmethod
     def _parse_workout(raw: dict) -> tuple[dict, list[dict]]:
@@ -132,22 +138,25 @@ class HevyClient:
             page += 1
         return total
 
-    def _sync(self, full: bool) -> None:
-        try:
-            if full:
-                self._sync_full(self.sync_progress.emit)
+    def _sync_async(self, full: bool) -> None:
+        def worker():
+            try:
+                if full:
+                    self._sync_full(self.sync_progress.emit)
+                else:
+                    since = activity_store.get_hevy_last_sync_at()
+                    self._sync_incremental(since, self.sync_progress.emit)
+            except requests.RequestException as exc:
+                logger.exception("Hevy sync failed")
+                self.sync_failed.emit(str(exc))
             else:
-                since = activity_store.get_hevy_last_sync_at()
-                self._sync_incremental(since, self.sync_progress.emit)
-        except requests.RequestException as exc:
-            logger.exception("Hevy sync failed")
-            self.sync_failed.emit(str(exc))
-        else:
-            activity_store.set_hevy_last_sync_at(datetime.utcnow())
-            self.sync_completed.emit(activity_store.count_hevy_workouts())
+                activity_store.set_hevy_last_sync_at(datetime.utcnow())
+                self.sync_completed.emit(activity_store.count_hevy_workouts())
 
-    def sync_full_history(self) -> None:
-        self._sync(full=True)
+        threading.Thread(target=worker, daemon=True).start()
 
-    def sync_incremental(self) -> None:
-        self._sync(full=False)
+    def sync_full_history_async(self) -> None:
+        self._sync_async(full=True)
+
+    def sync_incremental_async(self) -> None:
+        self._sync_async(full=False)

@@ -25,22 +25,17 @@ A local, offline-first desktop app that shows your training plan for the day, co
 ## Running (development)
 
 ```
-flet run main.py
+python main.py
 ```
-
-This launches the app in Flet's desktop dev mode -- no Flutter SDK required.
 
 ## Building a standalone executable
 
-Producing an installable `.exe` via `flet build windows` requires additional local tooling that isn't needed just to run the app:
-- Visual Studio 2022+ with the "Desktop development with C++" workload
-- The Flutter SDK (auto-downloaded on first build if not already on your PATH)
-- Windows Developer Mode enabled (`start ms-settings:developers`) for symlink support
+```
+pip install pyinstaller
+pyinstaller --name TrainingDashboard --onefile --windowed main.py
+```
 
-Once that's installed:
-```
-flet build windows
-```
+The built executable will be in `dist/`. PyInstaller's static analysis can miss dynamic imports in `garminconnect`/`curl_cffi`/`pyqtgraph` -- if the built exe fails to start or errors on a missing module, add `--hidden-import <module>` for whatever it's missing and rebuild, rather than trying to pre-guess every one.
 
 ## Security notes
 

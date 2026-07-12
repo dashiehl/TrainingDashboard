@@ -1,9 +1,11 @@
-"""Central light/dark palette and style-token module for the Flet UI.
+"""Central light/dark palette and style-token module.
 
-Colors live here as data, never hardcoded per-control, so switching themes
-just means re-resolving lookups and rebuilding the page's ft.Theme/dark_theme.
+Colors live here as data, never hardcoded per-widget, so switching themes
+just means re-resolving lookups and rebuilding the global stylesheet.
 """
-import flet as ft
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QApplication
 
 PALETTES = {
     "light": {
@@ -55,16 +57,16 @@ CHART_CATEGORICAL = {
 }
 
 
-def detect_system_mode(page: ft.Page) -> str:
-    brightness = page.platform_brightness
-    if brightness == ft.Brightness.DARK:
+def detect_system_mode() -> str:
+    scheme = QGuiApplication.styleHints().colorScheme()
+    if scheme == Qt.ColorScheme.Dark:
         return "dark"
     return "light"
 
 
-def resolve_mode(page: ft.Page, config_theme: str) -> str:
+def resolve_mode(config_theme: str) -> str:
     if config_theme == "system":
-        return detect_system_mode(page)
+        return detect_system_mode()
     if config_theme in PALETTES:
         return config_theme
     return "light"
@@ -82,45 +84,60 @@ def chart_categorical_color(bucket: str, mode: str) -> str:
     return CHART_CATEGORICAL.get(bucket, CHART_CATEGORICAL["other"])[mode]
 
 
-def build_theme(mode: str) -> ft.Theme:
+def build_stylesheet(mode: str) -> str:
     p = PALETTES[mode]
-    color_scheme = ft.ColorScheme(
-        primary=p["accent"],
-        on_primary="#ffffff",
-        surface=p["surface_bg"],
-        on_surface=p["text_primary"],
-        on_surface_variant=p["text_secondary"],
-        outline=p["surface_border"],
+    return f"""
+        QMainWindow, QDialog {{
+            background: {p['window_bg']};
+        }}
+        QWidget {{
+            color: {p['text_primary']};
+        }}
+        QLabel {{
+            background: transparent;
+        }}
+        QPushButton {{
+            background: {p['surface_bg']};
+            border: 1px solid {p['surface_border']};
+            border-radius: 6px;
+            padding: 6px 14px;
+            color: {p['text_primary']};
+        }}
+        QPushButton:hover {{
+            border-color: {p['accent']};
+        }}
+        QPushButton:pressed {{
+            background: {p['divider']};
+        }}
+        QLineEdit {{
+            background: {p['surface_bg']};
+            border: 1px solid {p['surface_border']};
+            border-radius: 6px;
+            padding: 4px 8px;
+            color: {p['text_primary']};
+        }}
+        QGroupBox {{
+            border: 1px solid {p['surface_border']};
+            border-radius: 8px;
+            margin-top: 10px;
+            padding-top: 10px;
+        }}
+        QStatusBar {{
+            color: {p['text_muted']};
+        }}
+    """
+
+
+def card_qss(mode: str, accent_color: str | None = None, radius: int = 9) -> str:
+    p = PALETTES[mode]
+    left_border = accent_color or p["surface_border"]
+    return (
+        f"QFrame {{ background: {p['surface_bg']}; border: 1px solid {p['surface_border']}; "
+        f"border-radius: {radius}px; border-left: 3px solid {left_border}; }}"
     )
-    return ft.Theme(color_scheme=color_scheme, use_material3=True)
 
 
-def apply_theme(page: ft.Page, mode: str) -> None:
-    p = PALETTES[mode]
-    page.theme_mode = ft.ThemeMode.DARK if mode == "dark" else ft.ThemeMode.LIGHT
-    page.theme = build_theme("light")
-    page.dark_theme = build_theme("dark")
-    page.bgcolor = p["window_bg"]
-
-
-def card_border(mode: str, accent_color: str | None = None) -> ft.Border:
-    """Flat card border: subtle 1px all around, optional colored 3px left-accent."""
-    p = PALETTES[mode]
-    default_side = ft.BorderSide(1, p["surface_border"])
-    if accent_color:
-        return ft.Border(left=ft.BorderSide(3, accent_color), top=default_side, right=default_side, bottom=default_side)
-    return ft.Border(top=default_side, right=default_side, bottom=default_side, left=default_side)
-
-
-def card_container(mode: str, content: ft.Control, accent_color: str | None = None, padding: int = 16) -> ft.Container:
-    """A card-styled container: flat, rounded corners, subtle border, optional
-    colored left-accent-border for status/category."""
-    p = PALETTES[mode]
-    return ft.Container(
-        content=content,
-        bgcolor=p["surface_bg"],
-        border=card_border(mode, accent_color),
-        border_radius=9,
-        padding=padding,
-        animate_opacity=200,
-    )
+def apply_theme(mode: str) -> None:
+    app = QApplication.instance()
+    if app is not None:
+        app.setStyleSheet(build_stylesheet(mode))

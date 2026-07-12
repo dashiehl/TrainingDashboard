@@ -1,5 +1,6 @@
-flet>=0.28
-flet-charts>=0.1
+PySide6>=6.6
+pyqtgraph>=0.13
+numpy>=1.24
 requests>=2.31
 keyring>=24.0
 python-dotenv>=1.0

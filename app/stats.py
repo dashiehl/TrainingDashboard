@@ -1,6 +1,5 @@
-"""Pure stats computation over full Strava activity history.
-
-Operates on lists of activity dicts (as returned by app.activity_store) with
+"""Pure stats computation over full Garmin activity history and Hevy workout
+history. Operates on lists of dicts (as returned by app.activity_store) with
 no DB coupling, so it's easy to test independently of SQLite.
 """
 from dataclasses import dataclass
@@ -8,14 +7,14 @@ from datetime import date as Date, datetime, timedelta
 from typing import Optional
 
 from app import activity_store
-from app.matching import WORKOUT_TYPE_TO_STRAVA_TYPES
+from app.matching import WORKOUT_TYPE_TO_GARMIN_TYPES, hevy_duration_min
 
-RUN_TYPES = WORKOUT_TYPE_TO_STRAVA_TYPES["run"]
+RUN_TYPES = WORKOUT_TYPE_TO_GARMIN_TYPES["run"]
+RIDE_TYPES = {"cycling", "road_biking", "mountain_biking", "gravel_cycling", "virtual_ride"}
 
 TYPE_BUCKETS = {
     "run": RUN_TYPES,
-    "ride": {"Ride", "VirtualRide", "EBikeRide", "MountainBikeRide", "GravelRide"},
-    "lift": {"WeightTraining"},
+    "ride": RIDE_TYPES,
 }
 
 PACE_BUCKETS_KM = {
@@ -28,14 +27,22 @@ BUCKET_TOLERANCE = 0.05  # +/-5%
 
 
 def _local_date(activity: dict) -> Date:
-    raw = activity.get("start_date_local") or activity.get("start_date")
+    raw = activity.get("start_time_local")
     return datetime.fromisoformat(raw.replace("Z", "+00:00")).date()
 
 
-def earliest_activity_date(activities: list[dict]) -> Optional[Date]:
-    if not activities:
+def _hevy_local_date(workout: dict) -> Optional[Date]:
+    raw = workout.get("start_time")
+    if not raw:
         return None
-    return min(_local_date(a) for a in activities)
+    return datetime.fromisoformat(raw.replace("Z", "+00:00")).date()
+
+
+def earliest_activity_date(garmin_activities: list[dict], hevy_workouts: list[dict]) -> Optional[Date]:
+    dates = [_local_date(a) for a in garmin_activities] + [
+        d for w in hevy_workouts if (d := _hevy_local_date(w)) is not None
+    ]
+    return min(dates) if dates else None
 
 
 def filter_by_date_range(activities: list[dict], start: Date, end: Date) -> list[dict]:
@@ -93,7 +100,7 @@ class TypeTotal:
     distance_km: float
     moving_time_min: float
     count: int
-    pct_of_total_distance: float
+    pct_of_total_time: float
 
 
 @dataclass
@@ -105,9 +112,17 @@ class PRBundle:
 
 
 @dataclass
+class HevyPRBundle:
+    heaviest_set_by_exercise: dict
+    weekly_volume_kg: list
+
+
+@dataclass
 class StatsCache:
-    activities: list
+    garmin_activities: list
+    hevy_workouts: list
     prs: PRBundle
+    hevy_prs: HevyPRBundle
     streak: StreakResult
     computed_at: datetime
 
@@ -125,17 +140,30 @@ def _period_key(d: Date, period: str) -> tuple[Date, str]:
     raise ValueError(f"Unknown period: {period}")
 
 
-def totals_by_period(activities: list[dict], period: str) -> list[PeriodTotal]:
+def totals_by_period(garmin_activities: list[dict], hevy_workouts: list[dict], period: str) -> list[PeriodTotal]:
     buckets: dict[Date, dict] = {}
     labels: dict[Date, str] = {}
-    for a in activities:
-        start, label = _period_key(_local_date(a), period)
-        b = buckets.setdefault(start, {"distance": 0.0, "moving_time": 0, "elevation": 0.0, "count": 0})
-        b["distance"] += a.get("distance", 0) or 0
-        b["moving_time"] += a.get("moving_time", 0) or 0
-        b["elevation"] += a.get("total_elevation_gain", 0) or 0
-        b["count"] += 1
+
+    def bucket_for(d: Date) -> dict:
+        start, label = _period_key(d, period)
+        b = buckets.setdefault(start, {"distance": 0.0, "moving_time": 0.0, "elevation": 0.0, "count": 0})
         labels[start] = label
+        return b
+
+    for a in garmin_activities:
+        b = bucket_for(_local_date(a))
+        b["distance"] += a.get("distance", 0) or 0
+        b["moving_time"] += a.get("duration", 0) or 0
+        b["elevation"] += a.get("elevation_gain", 0) or 0
+        b["count"] += 1
+
+    for w in hevy_workouts:
+        d = _hevy_local_date(w)
+        if d is None:
+            continue
+        b = bucket_for(d)
+        b["moving_time"] += hevy_duration_min(w) * 60
+        b["count"] += 1
 
     return [
         PeriodTotal(
@@ -158,16 +186,16 @@ def pr_pace_buckets(activities: list[dict]) -> dict[str, Optional[PacePR]]:
         candidates = [
             a
             for a in activities
-            if a.get("type") in RUN_TYPES
-            and a.get("moving_time", 0)
+            if a.get("type_key") in RUN_TYPES
+            and a.get("duration", 0)
             and low <= (a.get("distance", 0) or 0) / 1000 <= high
         ]
         if not candidates:
             result[bucket] = None
             continue
-        best = min(candidates, key=lambda a: a["moving_time"] / (a["distance"] / 1000))
+        best = min(candidates, key=lambda a: a["duration"] / (a["distance"] / 1000))
         distance_km = best["distance"] / 1000
-        moving_time_min = best["moving_time"] / 60
+        moving_time_min = best["duration"] / 60
         result[bucket] = PacePR(
             bucket=bucket,
             activity_id=best["id"],
@@ -183,32 +211,32 @@ def pr_pace_buckets(activities: list[dict]) -> dict[str, Optional[PacePR]]:
 def pr_best_avg_speed_by_sport(activities: list[dict]) -> dict[str, SportSpeedPR]:
     by_type: dict[str, list[dict]] = {}
     for a in activities:
-        t = a.get("type")
+        t = a.get("type_key")
         if t in RUN_TYPES or not t:
             continue
-        if (a.get("distance", 0) or 0) <= 0 or (a.get("moving_time", 0) or 0) <= 0:
+        if (a.get("distance", 0) or 0) <= 0 or (a.get("duration", 0) or 0) <= 0:
             continue
         by_type.setdefault(t, []).append(a)
 
     result = {}
     for sport_type, acts in by_type.items():
-        best = max(acts, key=lambda a: a["distance"] / a["moving_time"])
+        best = max(acts, key=lambda a: a["distance"] / a["duration"])
         distance_km = best["distance"] / 1000
-        moving_time_hr = best["moving_time"] / 3600
+        moving_time_hr = best["duration"] / 3600
         result[sport_type] = SportSpeedPR(
             sport_type=sport_type,
             activity_id=best["id"],
             name=best.get("name") or "Activity",
             date=_local_date(best),
             distance_km=distance_km,
-            moving_time_min=best["moving_time"] / 60,
+            moving_time_min=best["duration"] / 60,
             avg_speed_kmh=distance_km / moving_time_hr,
         )
     return result
 
 
 def pr_longest_run(activities: list[dict]) -> Optional[dict]:
-    candidates = [a for a in activities if a.get("type") in RUN_TYPES]
+    candidates = [a for a in activities if a.get("type_key") in RUN_TYPES]
     if not candidates:
         return None
     best = max(candidates, key=lambda a: a.get("distance", 0) or 0)
@@ -221,20 +249,23 @@ def pr_longest_run(activities: list[dict]) -> Optional[dict]:
 
 
 def pr_most_elevation(activities: list[dict]) -> Optional[dict]:
-    candidates = [a for a in activities if (a.get("total_elevation_gain", 0) or 0) > 0]
+    candidates = [a for a in activities if (a.get("elevation_gain", 0) or 0) > 0]
     if not candidates:
         return None
-    best = max(candidates, key=lambda a: a.get("total_elevation_gain", 0) or 0)
+    best = max(candidates, key=lambda a: a.get("elevation_gain", 0) or 0)
     return {
         "activity_id": best["id"],
         "name": best.get("name") or "Activity",
         "date": _local_date(best),
-        "elevation_gain_m": best.get("total_elevation_gain", 0) or 0,
+        "elevation_gain_m": best.get("elevation_gain", 0) or 0,
     }
 
 
-def longest_streak(activities: list[dict]) -> StreakResult:
-    days = sorted({_local_date(a) for a in activities})
+def longest_streak(garmin_activities: list[dict], hevy_workouts: list[dict]) -> StreakResult:
+    days = sorted(
+        {_local_date(a) for a in garmin_activities}
+        | {d for w in hevy_workouts if (d := _hevy_local_date(w)) is not None}
+    )
     if not days:
         return StreakResult(0, None, None, 0)
 
@@ -263,7 +294,7 @@ def longest_streak(activities: list[dict]) -> StreakResult:
 def trend_series(activities: list[dict], metric: str, start: Date, end: Date) -> list[TrendPoint]:
     relevant = [a for a in activities if start <= _local_date(a) <= end]
     if metric == "pace_min_per_km":
-        relevant = [a for a in relevant if a.get("type") in RUN_TYPES]
+        relevant = [a for a in relevant if a.get("type_key") in RUN_TYPES]
 
     by_day: dict[Date, list[dict]] = {}
     for a in relevant:
@@ -280,12 +311,12 @@ def trend_series(activities: list[dict], metric: str, start: Date, end: Date) ->
             paced = [a for a in day_activities if (a.get("distance", 0) or 0) > 0]
             if paced:
                 total_distance_km = sum(a["distance"] for a in paced) / 1000
-                total_time_min = sum(a["moving_time"] for a in paced) / 60
+                total_time_min = sum(a["duration"] for a in paced) / 60
                 value = total_time_min / total_distance_km if total_distance_km else None
             else:
                 value = None
         elif metric == "avg_heartrate":
-            hr_vals = [a["average_heartrate"] for a in day_activities if a.get("average_heartrate")]
+            hr_vals = [a["avg_hr"] for a in day_activities if a.get("avg_hr")]
             value = sum(hr_vals) / len(hr_vals) if hr_vals else None
         else:
             raise ValueError(f"Unknown metric: {metric}")
@@ -294,34 +325,63 @@ def trend_series(activities: list[dict], metric: str, start: Date, end: Date) ->
     return points
 
 
-def type_breakdown(activities: list[dict], bucket_map: Optional[dict] = None) -> dict[str, TypeTotal]:
-    bucket_map = bucket_map or TYPE_BUCKETS
-    totals = {bucket: {"distance": 0.0, "moving_time": 0, "count": 0} for bucket in bucket_map}
-    totals["other"] = {"distance": 0.0, "moving_time": 0, "count": 0}
+def type_breakdown(garmin_activities: list[dict], hevy_workouts: list[dict]) -> dict[str, TypeTotal]:
+    totals = {bucket: {"distance": 0.0, "duration": 0.0, "count": 0} for bucket in ("run", "ride", "lift", "other")}
 
-    def bucket_for(activity_type: Optional[str]) -> str:
-        for bucket, types in bucket_map.items():
-            if activity_type in types:
+    def bucket_for(type_key: Optional[str]) -> str:
+        for bucket, types in TYPE_BUCKETS.items():
+            if type_key in types:
                 return bucket
         return "other"
 
-    for a in activities:
-        bucket = bucket_for(a.get("type"))
+    for a in garmin_activities:
+        bucket = bucket_for(a.get("type_key"))
         totals[bucket]["distance"] += a.get("distance", 0) or 0
-        totals[bucket]["moving_time"] += a.get("moving_time", 0) or 0
+        totals[bucket]["duration"] += a.get("duration", 0) or 0
         totals[bucket]["count"] += 1
 
-    grand_total_distance = sum(t["distance"] for t in totals.values()) or 1.0
+    for w in hevy_workouts:
+        totals["lift"]["duration"] += hevy_duration_min(w) * 60
+        totals["lift"]["count"] += 1
+
+    grand_total_duration = sum(t["duration"] for t in totals.values()) or 1.0
 
     return {
         bucket: TypeTotal(
             distance_km=t["distance"] / 1000,
-            moving_time_min=t["moving_time"] / 60,
+            moving_time_min=t["duration"] / 60,
             count=t["count"],
-            pct_of_total_distance=100.0 * t["distance"] / grand_total_distance,
+            pct_of_total_time=100.0 * t["duration"] / grand_total_duration,
         )
         for bucket, t in totals.items()
     }
+
+
+def hevy_heaviest_set_by_exercise(hevy_workouts: list[dict]) -> dict[str, dict]:
+    best: dict[str, dict] = {}
+    for w in hevy_workouts:
+        date = _hevy_local_date(w)
+        for s in w.get("sets", []):
+            weight = s.get("weight_kg")
+            if not weight:
+                continue
+            name = s["exercise_name"]
+            if name not in best or weight > best[name]["weight_kg"]:
+                best[name] = {"weight_kg": weight, "reps": s.get("reps"), "date": date, "workout_title": w.get("title")}
+    return best
+
+
+def hevy_weekly_volume(hevy_workouts: list[dict]) -> list[dict]:
+    """Total weight*reps ('volume') per Monday-start week."""
+    buckets: dict[Date, float] = {}
+    for w in hevy_workouts:
+        d = _hevy_local_date(w)
+        if d is None:
+            continue
+        week_start = d - timedelta(days=d.weekday())
+        volume = sum((s.get("weight_kg") or 0) * (s.get("reps") or 0) for s in w.get("sets", []))
+        buckets[week_start] = buckets.get(week_start, 0.0) + volume
+    return [{"week_start": k, "volume_kg": v} for k, v in sorted(buckets.items())]
 
 
 class StatsController:
@@ -332,13 +392,25 @@ class StatsController:
         self.cache: Optional[StatsCache] = None
 
     def rebuild(self) -> StatsCache:
-        activities = activity_store.get_all_activities()
+        garmin_activities = activity_store.get_all_garmin_activities()
+        hevy_workouts = activity_store.get_all_hevy_workouts()
         prs = PRBundle(
-            pace_buckets=pr_pace_buckets(activities),
-            sport_speed=pr_best_avg_speed_by_sport(activities),
-            longest_run=pr_longest_run(activities),
-            most_elevation=pr_most_elevation(activities),
+            pace_buckets=pr_pace_buckets(garmin_activities),
+            sport_speed=pr_best_avg_speed_by_sport(garmin_activities),
+            longest_run=pr_longest_run(garmin_activities),
+            most_elevation=pr_most_elevation(garmin_activities),
         )
-        streak = longest_streak(activities)
-        self.cache = StatsCache(activities=activities, prs=prs, streak=streak, computed_at=datetime.utcnow())
+        hevy_prs = HevyPRBundle(
+            heaviest_set_by_exercise=hevy_heaviest_set_by_exercise(hevy_workouts),
+            weekly_volume_kg=hevy_weekly_volume(hevy_workouts),
+        )
+        streak = longest_streak(garmin_activities, hevy_workouts)
+        self.cache = StatsCache(
+            garmin_activities=garmin_activities,
+            hevy_workouts=hevy_workouts,
+            prs=prs,
+            hevy_prs=hevy_prs,
+            streak=streak,
+            computed_at=datetime.utcnow(),
+        )
         return self.cache

@@ -1,5 +1,8 @@
-PyQt6>=6.6
+flet>=0.28
+flet-charts>=0.1
 requests>=2.31
 keyring>=24.0
-pyqtgraph>=0.13
-numpy>=1.24
+python-dotenv>=1.0
+garminconnect==0.3.6
+curl_cffi>=0.7
+ua-generator>=2.0

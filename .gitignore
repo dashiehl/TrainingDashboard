@@ -1,10 +1,17 @@
 venv/
 __pycache__/
 *.pyc
+build/
 
-# Local app config/secrets and plan data should never live inside the repo,
-# but ignore them defensively in case they ever end up here by accident.
+# Real secrets -- only .env.example (placeholders) is committed.
+.env
+*.env
+
+# Local app config/secrets/data should never live inside the repo, but ignore
+# them defensively in case they ever end up here by accident. This also
+# covers the SQLite activity DB and the Garmin session token cache, both of
+# which live under .training-dashboard/.
 config.json
 .training-dashboard/
-*.env
+*.db
 training-plan.json
